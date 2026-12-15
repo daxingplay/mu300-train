@@ -1,6 +1,6 @@
 # mu300-train
 
-**High-speed train mode for the ZTE F50 (MU300) running [mu300-linux](https://github.com/dikeckaan/mu300-linux) OpenWrt.**
+**High-speed train mode for the ZTE F50 (MU300) and F50 Pro (MU3356) running [mu300-linux](https://github.com/dikeckaan/mu300-linux) / [u30pro_openwrt](https://github.com/kanoqwq/u30pro_openwrt) OpenWrt.**
 
 [简体中文](README.zh-CN.md)
 
@@ -40,9 +40,11 @@ on a real train; reports are welcome.
 
 ## Requirements
 
-- A ZTE F50 / MU300 running mu300-linux **OpenWrt** (`openwrt` or `openwrt-luci`). Not for the Ubuntu or Arch images.
-- Tested on mu300-linux v2026.10.15, kernel 5.4, OpenWrt 25.12.5, on China Telecom 5G SA. The U30 Air should work but
-  is untested.
+- A ZTE F50 (MU300) or F50 Pro (MU3356) running mu300-linux / u30pro_openwrt **OpenWrt** (`openwrt` or `openwrt-luci`). Not for the Ubuntu or Arch images.
+- Tested on:
+  - ZTE F50 (MU300): mu300-linux v2026.10.15, kernel 5.4, OpenWrt 25.12.5, on China Telecom 5G SA.
+  - ZTE F50 Pro (MU3356, dual-SIM): u30pro_openwrt, kernel 6.12.94, OpenWrt 25.12.6 (both SIM slots).
+  - The U30 Air and U30 Pro should work as well.
 - SSH access as root (by default `ssh root@192.168.77.1` over USB).
 
 ## Install
@@ -87,14 +89,17 @@ AT+SP5GCMDS="get nr synch_param",44 # read back: the 4th field is the value
 ```
 
 It is an NR (5G) parameter, so it does nothing on 4G. The modem keeps the value across radio restarts and reboots.
-mu300-train sends it through mu300-linux's `mu300-at`, never by opening the modem's AT port directly.
+mu300-train sends it through `mu300-at`, never by opening the modem's AT port directly. On dual-SIM devices (such as
+the F50 Pro), mu300-train checks and syncs HSR on both SIM 1 (`/run/mu300-at`) and SIM 2 (`/run/mu300-at4`).
 
-**Fast reconnect.** The modem announces changes on its unsolicited channel, which mu300-linux logs to
-`/run/mu300-at/urc/stty_nr0.log`. mu300-train follows that log. `+CGEV: NW PDN DEACT 1` / `ME PDN DEACT 1` (the data
+**Fast reconnect.** The modem announces changes on its unsolicited channel, logged to `/run/mu300-at/urc/stty_nr0.log`
+on MU300 (or `/run/mu300-at2/urc/stty_nr0.log` for SIM 1 and `/run/mu300-at5/urc/stty_nr3.log` for SIM 2 on F50 Pro /
+u30pro_openwrt). mu300-train follows the active data SIM's log and netdev (`sipa_eth0` for SIM 1, `sipa_eth8` for SIM 2
+via `mu300-sim-env`), automatically switching if you change the active data SIM while train mode is running. `+CGEV: NW PDN DEACT 1` / `ME PDN DEACT 1` (the data
 context dropped) triggers a redial at once if the modem is registered. A `+CEREG` that reports registration after a
 gap triggers a check, because that's when a dial can work. A backup check every 15 s covers what is never announced:
 a modem that stopped answering, a missed announcement, a re-attach to a new address. It verifies that the context is
-active and that `sipa_eth0` carries its current address. While the data is down it checks every 2 s.
+active and that the active data interface carries its current address. While the data is down it checks every 2 s.
 
 Each check sends two or three AT commands, and other users of the AT channel (the LuCI dashboard, SMS) wait behind
 them. That's why the backup check isn't very frequent: with the announcements it only has to catch rare cases.
@@ -103,19 +108,21 @@ The redial is `ifup wan`, the same dial path the stock watchdog uses. It never d
 mu300-power holds the modem down. It backs off (10, 20, 40, 60 s) when dials keep failing. The stock watchdog keeps
 running underneath.
 
-**Fast AT.** mu300-linux's AT daemon (`mu300-atd`) waits for stray lines before every command: 0.1 s where the shell
+**Fast AT.** mu300-linux's shell AT daemon (`mu300-atd`) waits for stray lines before every command: 0.1 s where the shell
 can wait fractions of a second, a whole second where it can't. OpenWrt's busybox `ash` can't (`read: invalid
 timeout`), so every AT command costs about a second. The static busybox that mu300-linux ships in `/opt/mu300/bin`
 can. Fast AT changes the daemons' start lines in `/etc/init.d/mu300-atd` (the general and mobile-data channels) and
 `/etc/init.d/mu300-atd-dash` (the LuCI dashboard's channels) to `/opt/mu300/bin/busybox ash /opt/mu300/bin/mu300-atd`,
 and restarts those daemons once the data is up. Nothing else in the scripts changes, and `fast-at off` or
-`uninstall` puts the stock lines back. An mu300-linux update replaces the scripts, so at every boot mu300-train
-applies it again. Measured: 200 commands on two channels at the same time got 0 mixed-up replies. See
+`uninstall` puts the stock lines back. On F50 Pro / u30pro_openwrt images using the native C/ucode `mu300-modemd`
+bridge, Fast AT is automatically skipped as unnecessary. An mu300-linux update replaces the scripts, so at every boot
+mu300-train applies it again. Measured: 200 commands on two channels at the same time got 0 mixed-up replies. See
 [#4](https://github.com/daxingplay/mu300-train/issues/4); the real fix belongs in mu300-linux.
 
-**4G only** is set through mu300-linux's own network lock (`/usr/libexec/unisoc-modem/lock apply mode 4g`), so
-*Cellular → Network locks* shows it and it survives reboots. The previous mode is remembered and restored when 4G only
-or train mode goes off, unless you changed the network lock by hand in the meantime.
+**4G only** is set through the panel's own network lock (`/usr/libexec/unisoc-modem/lock apply mode 4g`, scoped per SIM
+on dual-SIM devices via `sim-scope.sh`), so *Cellular → Network locks* shows it and it survives reboots. The previous
+mode for each slot is remembered and restored when 4G only or train mode goes off, unless you changed that slot's
+network lock by hand in the meantime.
 
 ## Files on the device
 
