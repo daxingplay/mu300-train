@@ -91,11 +91,20 @@ return view.extend({
 		var on = !!st.enabled;
 		var dash = '--';
 
+		var fmtHsr = function(v) { return v === '1' ? _('On') : v === '0' ? _('Off') : _('No answer'); };
+		var fmtMode = function(m, owned, prev) {
+			var s = MODES[m] || m || _('No answer');
+			if (owned && prev) s += ' ' + _('(set by train mode, was %s)').format(MODES[prev] || prev);
+			return s;
+		};
+		var dual = st.sim_slots === 2;
 		var state = st.busy ? _('Applying a change...') : on ? _('On') : _('Off');
-		var hsr = st.busy ? dash : st.modem_hsr === '1' ? _('On') : st.modem_hsr === '0' ? _('Off') : _('No answer');
-		var mode = st.busy ? dash : (MODES[st.mode] || st.mode || _('No answer'));
-		if (st.mode_owned && st.prev_mode)
-			mode += ' ' + _('(set by train mode, was %s)').format(MODES[st.prev_mode] || st.prev_mode);
+		var hsr = st.busy ? dash : dual
+			? 'SIM 1: ' + fmtHsr(st.modem_hsr_0) + ' · SIM 2: ' + fmtHsr(st.modem_hsr_1)
+			: fmtHsr(st.modem_hsr);
+		var mode = st.busy ? dash : dual
+			? 'SIM 1: ' + fmtMode(st.mode_0, st.mode_owned_0, st.prev_mode_0) + ' · SIM 2: ' + fmtMode(st.mode_1, st.mode_owned_1, st.prev_mode_1)
+			: fmtMode(st.mode, st.mode_owned, st.prev_mode);
 		var loop = st.loop ? _('Running: reacts to the modem at once, backup check every %d s').format(st.interval || 15) : _('Not running');
 
 		var main = E('button', { 'class': 'mud-btn' + (on ? ' warn' : ''), 'id': 'mud-train-toggle',

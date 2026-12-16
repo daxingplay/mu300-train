@@ -1,6 +1,6 @@
 # mu300-train
 
-**为运行 [mu300-linux](https://github.com/dikeckaan/mu300-linux) OpenWrt 的中兴 F50（MU300）提供高铁模式。**
+**为运行 [mu300-linux](https://github.com/dikeckaan/mu300-linux) / [u30pro_openwrt](https://github.com/kanoqwq/u30pro_openwrt) OpenWrt 的中兴 F50（MU300）和 F50 Pro（MU3356）提供高铁模式。**
 
 [English](README.md)
 
@@ -31,8 +31,11 @@
 
 ## 要求
 
-- 运行 mu300-linux **OpenWrt**（`openwrt` 或 `openwrt-luci`）的中兴 F50 / MU300。不适用于 Ubuntu 或 Arch 镜像。
-- 测试环境：mu300-linux v2026.10.15、内核 5.4、OpenWrt 25.12.5、中国电信 5G SA。U30 Air 应该也能用，但未测试。
+- 运行 mu300-linux / u30pro_openwrt **OpenWrt**（`openwrt` 或 `openwrt-luci`）的中兴 F50（MU300）或 F50 Pro（MU3356）。不适用于 Ubuntu 或 Arch 镜像。
+- 测试环境：
+  - 中兴 F50（MU300）：mu300-linux v2026.10.15、内核 5.4、OpenWrt 25.12.5、中国电信 5G SA。
+  - 中兴 F50 Pro（MU3356，双卡）：u30pro_openwrt、内核 6.12.94、OpenWrt 25.12.6（双 SIM 槽位均已适配）。
+  - U30 Air 和 U30 Pro 同样适用。
 - 能以 root 身份 SSH 登录（默认通过 USB：`ssh root@192.168.77.1`）。
 
 ## 安装
@@ -74,17 +77,17 @@ AT+SP5GCMDS="set nr param",35,1     # 开（0 = 关）
 AT+SP5GCMDS="get nr synch_param",44 # 读取：第 4 个字段即当前值
 ```
 
-这是 NR（5G）参数，对 4G 不起作用。调制解调器在射频重启和设备重启后都会保留这个值。mu300-train 通过 mu300-linux 的 `mu300-at` 发送命令，从不直接打开调制解调器的 AT 端口。
+这是 NR（5G）参数，对 4G 不起作用。调制解调器在射频重启和设备重启后都会保留这个值。mu300-train 通过 `mu300-at` 发送命令，从不直接打开调制解调器的 AT 端口。在双卡设备（如 F50 Pro）上，mu300-train 会检查并同步 SIM 1（`/run/mu300-at`）和 SIM 2（`/run/mu300-at4`）的高铁优化状态。
 
-**快速重连**：调制解调器会在其主动上报通道上报告状态变化，mu300-linux 把这些报告记录在 `/run/mu300-at/urc/stty_nr0.log`。mu300-train 跟踪这个日志：收到 `+CGEV: NW PDN DEACT 1` / `ME PDN DEACT 1`（数据上下文断开）时，如果调制解调器已注册就立即重拨；中断后再次收到表示已注册的 `+CEREG` 时立即检查一次，因为这正是拨号能成功的时刻。每 15 秒一次的备用检查用于发现不会被报告的情况：调制解调器停止响应、漏掉的报告、以新地址重新附着等。它会检查数据上下文是否激活、`sipa_eth0` 上的地址是否与当前上下文一致。断网期间每 2 秒检查一次。
+**快速重连**：调制解调器会在其主动上报通道上报告状态变化，在 MU300 上记录在 `/run/mu300-at/urc/stty_nr0.log`，在 F50 Pro / u30pro_openwrt 上 SIM 1 记录在 `/run/mu300-at2/urc/stty_nr0.log`、SIM 2 记录在 `/run/mu300-at5/urc/stty_nr3.log`。mu300-train 会自动跟踪当前数据卡的日志和网卡（通过 `mu300-sim-env` 自动识别 SIM 1 的 `sipa_eth0` 或 SIM 2 的 `sipa_eth8`），运行期间切换数据卡时也会自动跟随。收到 `+CGEV: NW PDN DEACT 1` / `ME PDN DEACT 1`（数据上下文断开）时，如果调制解调器已注册就立即重拨；中断后再次收到表示已注册的 `+CEREG` 时立即检查一次，因为这正是拨号能成功的时刻。每 15 秒一次的备用检查用于发现不会被报告的情况：调制解调器停止响应、漏掉的报告、以新地址重新附着等。它会检查数据上下文是否激活、当前数据网卡上的地址是否与当前上下文一致。断网期间每 2 秒检查一次。
 
 每次检查都会发送两三条 AT 命令，AT 通道的其他用户（LuCI 状态页、短信）需要排队等待，因此备用检查不宜太频繁：有了事件报告，它只需处理少数情况。
 
 重拨方式是 `ifup wan`，与自带看门狗走同一条拨号路径。在另一次拨号进行中、手动关闭了移动数据，或 mu300-power 让调制解调器休眠时，它都不会拨号。连续拨号失败时会逐步退避（10、20、40、60 秒）。自带看门狗在下层继续运行。
 
-**快速 AT**：mu300-linux 的 AT 守护进程（`mu300-atd`）在每条命令前都会等待残留的输出：shell 支持小数秒时等 0.1 秒，不支持时等整整 1 秒。OpenWrt 的 busybox `ash` 不支持（`read: invalid timeout`），所以每条 AT 命令都要约 1 秒。mu300-linux 自带在 `/opt/mu300/bin` 中的静态 busybox 支持。快速 AT 把 `/etc/init.d/mu300-atd`（通用和移动数据通道）和 `/etc/init.d/mu300-atd-dash`（LuCI 状态页的通道）中守护进程的启动命令改为 `/opt/mu300/bin/busybox ash /opt/mu300/bin/mu300-atd`，并在数据连接建立后重启这些守护进程。脚本中的其他内容不变，`fast-at off` 或 `uninstall` 会恢复原来的启动命令。mu300-linux 升级会替换这些脚本，因此 mu300-train 每次开机都会重新应用。实测：在两个通道上同时发送 200 条命令，没有一条回复错位。详见 [#4](https://github.com/daxingplay/mu300-train/issues/4)；真正的修复应在 mu300-linux 中完成。
+**快速 AT**：mu300-linux 的 shell 版 AT 守护进程（`mu300-atd`）在每条命令前都会等待残留的输出：shell 支持小数秒时等 0.1 秒，不支持时等整整 1 秒。OpenWrt 的 busybox `ash` 不支持（`read: invalid timeout`），所以每条 AT 命令都要约 1 秒。mu300-linux 自带在 `/opt/mu300/bin` 中的静态 busybox 支持。快速 AT 把 `/etc/init.d/mu300-atd`（通用和移动数据通道）和 `/etc/init.d/mu300-atd-dash`（LuCI 状态页的通道）中守护进程的启动命令改为 `/opt/mu300/bin/busybox ash /opt/mu300/bin/mu300-atd`，并在数据连接建立后重启这些守护进程。脚本中的其他内容不变，`fast-at off` 或 `uninstall` 会恢复原来的启动命令。在使用原生 C/ucode `mu300-modemd` 桥接的 F50 Pro / u30pro_openwrt 镜像上，快速 AT 会自动跳过。mu300-linux 升级会替换这些脚本，因此 mu300-train 每次开机都会重新应用。实测：在两个通道上同时发送 200 条命令，没有一条回复错位。详见 [#4](https://github.com/daxingplay/mu300-train/issues/4)；真正的修复应在 mu300-linux 中完成。
 
-**仅 4G** 通过 mu300-linux 自带的网络锁定设置（`/usr/libexec/unisoc-modem/lock apply mode 4g`），因此“蜂窝 → 网络锁定”中会显示它，重启后也会保留。关闭仅 4G 或高铁模式时会恢复之前的网络模式；如果期间你手动改过网络锁定，则保留你的设置。
+**仅 4G** 通过面板自带的网络锁定设置（`/usr/libexec/unisoc-modem/lock apply mode 4g`，双卡设备上通过 `sim-scope.sh` 按卡槽分别应用），因此“蜂窝 → 网络锁定”中会显示它，重启后也会保留。关闭仅 4G 或高铁模式时会分别恢复每个卡槽之前的网络模式；如果期间你手动改过某个卡槽的网络锁定，则保留你的设置。
 
 ## 设备上的文件
 
